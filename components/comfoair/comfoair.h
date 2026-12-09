@@ -418,6 +418,20 @@ public:
   void set_connected(binary_sensor::BinarySensor *value) { this->connected = value; }
   void set_response_age(sensor::Sensor *value) { this->response_age = value; }
 
+  // Force the unit into PC-master mode so local switches/controllers cannot
+  // immediately override serial commands. Mode 3 is PC master.
+  void set_rs232_mode(uint8_t mode)
+  {
+    if (mode > 4 || mode == 2)
+    {
+      ESP_LOGW(TAG, "Ignoring invalid RS232 mode request: %u", mode);
+      return;
+    }
+    ESP_LOGI(TAG, "Setting RS232 mode to: %u", mode);
+    const uint8_t command[1] = {mode};
+    write_command_(CMD_SET_RS232_MODE, command, sizeof(command));
+  }
+
 protected:
   // --- setter ---
 
