@@ -807,26 +807,27 @@ protected:
       minimum_length = 1;
       break;
     case RES_GET_VENTILATION_LEVEL:
-      // WHR930/950 variants may omit the optional high-level fields.
-      // Byte 8 (current level) is present in the short 10-byte response.
-      minimum_length = 9;
+      minimum_length = 12;
       break;
     case RES_GET_FAULTS:
-    case RES_GET_TEMPERATURES:
       minimum_length = 9;
+      break;
+    case RES_GET_TEMPERATURES:
+      // Some older boards return only the comfort/T1-T4/status bytes.
+      minimum_length = 6;
       break;
     case RES_GET_STATUS:
       minimum_length = 11;
       break;
     case RES_GET_OPERATION_HOURS:
-      minimum_length = 20;
+      // Older boards omit the optional high-level operating-hour triplet.
+      minimum_length = 17;
       break;
     case RES_GET_PREHEATING_STATUS:
       minimum_length = 6;
       break;
     case RES_GET_TIME_DELAY:
-      // Some older boards omit the optional kitchen-hood delay byte.
-      minimum_length = 7;
+      minimum_length = 8;
       break;
     default:
       return false;
@@ -967,20 +968,28 @@ protected:
     }
     case RES_GET_VENTILATION_LEVEL:
     {
-      // WHR930/950 boards can return a short response without the optional
-      // high-level calibration bytes. The current level is byte 8.
-      const bool has_supply_fan_active = msg_length_u8 >= 10;
-      const bool has_high_levels = msg_length_u8 >= 12;
       ESP_LOGD(TAG, "Level %02X", msg_data[8]);
+      ESP_LOGV(
+          TAG, "Off ab %i - Off zu %i - Low ab %i - Low zu %i - Middle ab %i - Middle zu %i - High ab %i - High zu %i",
+          msg_data[0], msg_data[3], msg_data[1], msg_data[4], msg_data[2], msg_data[5], msg_data[10], msg_data[11]);
 
       if (return_air_level != nullptr)
+      {
         return_air_level->publish_state(msg_data[6]);
+      }
       if (supply_air_level != nullptr)
+      {
         supply_air_level->publish_state(msg_data[7]);
+      }
 
+      // Byte from command 0x99 minus 1: Auto=-1, Absent=0, Low=1, Medium=2, High=3.
       if (ventilation_level != nullptr)
+      {
         ventilation_level->publish_state(static_cast<int>(msg_data[8]) - 1);
+      }
 
+      // Fan Speed. The unit never stops ventilating, so the mode is always
+      // Fan only; Absent is the Quiet fan mode, not climate mode Off.
       mode = climate::CLIMATE_MODE_FAN_ONLY;
       switch (msg_data[8])
       {
@@ -1006,17 +1015,14 @@ protected:
         fan_write_queued |= this->queued_commands_[i].command == CMD_SET_VENTILATION_LEVEL;
       if (!fan_write_queued)
       {
-        this->fan_levels_valid_ = has_high_levels;
-        if (has_high_levels)
+        const uint8_t indexes[] = {0, 1, 2, 3, 4, 5, 10, 11};
+        this->fan_levels_valid_ = true;
+        for (uint8_t i = 0; i < 8; i++)
         {
-          const uint8_t indexes[] = {0, 1, 2, 3, 4, 5, 10, 11};
-          for (uint8_t i = 0; i < 8; i++)
-          {
-            this->fan_levels_[i] = msg_data[indexes[i]];
-            this->fan_levels_valid_ &= this->fan_levels_[i] <= 100;
-          }
-          this->fan_levels_[8] = 0;
+          this->fan_levels_[i] = msg_data[indexes[i]];
+          this->fan_levels_valid_ &= this->fan_levels_[i] <= 100;
         }
+        this->fan_levels_[8] = 0;
       }
 
       if (return_air_level_absent != nullptr)
@@ -1025,25 +1031,24 @@ protected:
         return_air_level_low->publish_state(msg_data[1]);
       if (return_air_level_medium != nullptr)
         return_air_level_medium->publish_state(msg_data[2]);
+      if (return_air_level_high != nullptr)
+        return_air_level_high->publish_state(msg_data[10]);
       if (supply_air_level_absent != nullptr)
         supply_air_level_absent->publish_state(msg_data[3]);
       if (supply_air_level_low != nullptr)
         supply_air_level_low->publish_state(msg_data[4]);
       if (supply_air_level_medium != nullptr)
         supply_air_level_medium->publish_state(msg_data[5]);
-
-      if (has_high_levels)
-      {
-        if (return_air_level_high != nullptr)
-          return_air_level_high->publish_state(msg_data[10]);
-        if (supply_air_level_high != nullptr)
-          supply_air_level_high->publish_state(msg_data[11]);
-      }
+      if (supply_air_level_high != nullptr)
+        supply_air_level_high->publish_state(msg_data[11]);
 
       publish_state();
 
-      if (has_supply_fan_active && supply_fan_active != nullptr)
+      // Supply air fan active (1 = active / 0 = inactive)
+      if (supply_fan_active != nullptr)
+      {
         supply_fan_active->publish_state(msg_data[9] == 1);
+      }
       break;
     }
     case RES_GET_FAULTS:
@@ -1097,18 +1102,17 @@ protected:
       {
         exhaust_air_temperature->publish_state((float)msg_data[4] / 2.0f - 20.0f);
       }
-      // EWT
-      if (ewt_temperature != nullptr && msg_data[5] & 0x10)
+      // Optional temperatures are present only when the board returns
+      // the corresponding payload bytes.
+      if (ewt_temperature != nullptr && msg_length_u8 >= 7 && msg_data[5] & 0x10)
       {
         ewt_temperature->publish_state((float)msg_data[6] / 2.0f - 20.0f);
       }
-      // reheating
-      if (reheating_temperature != nullptr && msg_data[5] & 0x20)
+      if (reheating_temperature != nullptr && msg_length_u8 >= 8 && msg_data[5] & 0x20)
       {
         reheating_temperature->publish_state((float)msg_data[7] / 2.0f - 20.0f);
       }
-      // kitchen hood
-      if (kitchen_hood_temperature != nullptr && msg_data[5] & 0x40)
+      if (kitchen_hood_temperature != nullptr && msg_length_u8 >= 9 && msg_data[5] & 0x40)
       {
         kitchen_hood_temperature->publish_state((float)msg_data[8] / 2.0f - 20.0f);
       }
@@ -1301,7 +1305,7 @@ protected:
         level2_hours->publish_state((msg_data[6] << 16) | (msg_data[7] << 8) | msg_data[8]);
       }
 
-      if (level3_hours != nullptr)
+      if (level3_hours != nullptr && msg_length_u8 >= 20)
       {
         level3_hours->publish_state((msg_data[17] << 16) | (msg_data[18] << 8) | msg_data[19]);
       }
@@ -1430,7 +1434,7 @@ protected:
         rf_high_time_long_minutes->publish_state(msg_data[6]);
       }
 
-      if (extractor_hood_switch_off_delay_minutes != nullptr && msg_length_u8 >= 8)
+      if (extractor_hood_switch_off_delay_minutes != nullptr)
       {
         extractor_hood_switch_off_delay_minutes->publish_state(msg_data[7]);
       }
